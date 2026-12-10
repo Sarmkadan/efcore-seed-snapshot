@@ -1,7 +1,9 @@
+using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EfCoreSeedSnapshot;
 
@@ -56,6 +58,7 @@ internal sealed class SnapshotApplier
         var pending = new List<PendingUpdate>();
         var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var total = 0;
+        await using var ownTransaction = await BeginOwnTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             foreach (var group in groups)
@@ -92,6 +95,20 @@ internal sealed class SnapshotApplier
             {
                 await ReseedIdentitiesAsync(groups.Select(g => g.Key), cancellationToken).ConfigureAwait(false);
             }
+
+            if (ownTransaction is not null)
+            {
+                await ownTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            if (ownTransaction is not null)
+            {
+                await ownTransaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
         }
         finally
         {
@@ -100,6 +117,16 @@ internal sealed class SnapshotApplier
         }
 
         return new ApplyResult(total, pending.Select(p => p.Entity).Distinct().Count(), counts);
+    }
+
+    private async Task<IDbContextTransaction?> BeginOwnTransactionAsync(CancellationToken cancellationToken)
+    {
+        if (!_options.UseTransaction || _context.Database.CurrentTransaction is not null)
+        {
+            return null;
+        }
+
+        return await _context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static bool IsRemappable(IEntityType entityType)
@@ -259,7 +286,13 @@ internal sealed class SnapshotApplier
             return;
         }
 
-        await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        // A connection that is already open (for example by the apply's transaction) belongs to its owner and stays open.
+        var openedHere = _context.Database.GetDbConnection().State != ConnectionState.Open;
+        if (openedHere)
+        {
+            await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         try
         {
             await _context.Database.ExecuteSqlRawAsync(string.Concat("SET IDENTITY_INSERT ", identityTable, " ON"), cancellationToken).ConfigureAwait(false);
@@ -274,7 +307,10 @@ internal sealed class SnapshotApplier
         }
         finally
         {
-            await _context.Database.CloseConnectionAsync().ConfigureAwait(false);
+            if (openedHere)
+            {
+                await _context.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
         }
     }
 

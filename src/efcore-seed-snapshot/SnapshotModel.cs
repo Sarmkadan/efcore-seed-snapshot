@@ -82,6 +82,14 @@ public sealed class ApplyOptions
     /// Only PostgreSQL (Npgsql) and SQL Server are affected; other providers ignore it. Default <c>true</c>.
     /// </summary>
     public bool ReseedIdentities { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether the apply runs in a single transaction, so a failure leaves no rows behind.
+    /// When the context already has a current transaction, that transaction is reused and neither committed nor
+    /// rolled back by the apply, even on failure. When <c>false</c>, each entity type is committed on its own.
+    /// Default <c>true</c>.
+    /// </summary>
+    public bool UseTransaction { get; set; } = true;
 }
 
 /// <summary>Thrown when a snapshot was captured from a model that differs from the target context's model.</summary>

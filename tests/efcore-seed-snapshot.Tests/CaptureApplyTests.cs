@@ -225,15 +225,40 @@ public sealed class CaptureApplyTests : IDisposable
     [Fact]
     public async Task Apply_Preserve_IntoPopulatedDatabase_FailsOnKeyConflict()
     {
+        // Category 3 is not in the target, so it is inserted before the Product 3 key conflict is hit.
         await using (var existing = _target.CreateContext())
         {
-            ShopData.Seed(existing);
+            existing.Categories.Add(new Category { Id = 99, Name = "Other" });
+            existing.Products.Add(new Product { Id = 3, Name = "Foo", Sku = "XX-0001", CategoryId = 99 });
+            await existing.SaveChangesAsync();
         }
 
-        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
-        await using var target = _target.CreateContext();
+        var document = await CaptureDocumentAsync(SubsetPlan.Create().Root<Product>(q => q.Where(p => p.Id == 3)).MaxDepth(0).Build());
+        await using (var target = _target.CreateContext())
+        {
+            await Assert.ThrowsAsync<DbUpdateException>(() => SeedSnapshot.ApplyAsync(target, document));
+        }
 
-        await Assert.ThrowsAsync<DbUpdateException>(() => SeedSnapshot.ApplyAsync(target, document));
+        await using var check = _target.CreateContext();
+        Assert.Equal([99], await check.Categories.Select(c => c.Id).ToListAsync());
+        Assert.Equal("Foo", (await check.Products.SingleAsync(p => p.Id == 3)).Name);
+    }
+
+    [Fact]
+    public async Task Apply_RolledBackCallerTransaction_LeavesNoRows()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
+
+        await using (var target = _target.CreateContext())
+        await using (var transaction = await target.Database.BeginTransactionAsync())
+        {
+            var result = await SeedSnapshot.ApplyAsync(target, document);
+            Assert.Equal(document.Header.RowCount, result.RowCount);
+            await transaction.RollbackAsync();
+        }
+
+        await using var check = _target.CreateContext();
+        Assert.Equal(0, await check.Categories.CountAsync());
     }
 
     private async Task<SeedSnapshotDocument> CaptureDocumentAsync(SubsetPlan plan)
