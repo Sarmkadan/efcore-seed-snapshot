@@ -134,6 +134,38 @@ public sealed class HostingAndCliTests : IDisposable
     }
 
     [Fact]
+    public void LoadSource_CalledTwice_LoadsIndependentSourcesInOneProcess()
+    {
+        var assembly = typeof(FileShopSource).Assembly.Location;
+
+        using var first = CliApp.LoadSource(assembly, nameof(FileShopSource));
+        using var second = CliApp.LoadSource(assembly, nameof(FileShopSource));
+
+        Assert.Equal(typeof(FileShopSource).FullName, first.Source.GetType().FullName);
+        Assert.Equal(typeof(FileShopSource).FullName, second.Source.GetType().FullName);
+        Assert.NotEqual(first.Source.GetType(), second.Source.GetType());
+        Assert.Contains(typeof(ISeedSnapshotSource), first.Source.GetType().GetInterfaces());
+        Assert.Contains(typeof(ISeedSnapshotSource), second.Source.GetType().GetInterfaces());
+    }
+
+    [Fact]
+    public async Task Cli_SourceFilterMatchingNothing_ReturnsFailureListingAvailableSources()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var code = await CliApp.RunAsync(
+            ["capture", "--assembly", typeof(FileShopSource).Assembly.Location, "--source", "NoSuchSource", "--output", Path.Combine(_directory, "x.jsonl")],
+            output,
+            error);
+
+        Assert.Equal(1, code);
+        Assert.Contains("NoSuchSource", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Available sources: " + typeof(FileShopSource).FullName, error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_directory, "x.jsonl")));
+    }
+
+    [Fact]
     public async Task Cli_MissingAssembly_ReturnsFailure()
     {
         using var output = new StringWriter();

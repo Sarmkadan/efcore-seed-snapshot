@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Reflection;
-using System.Runtime.Loader;
 
 namespace EfCoreSeedSnapshot.Tool;
 
@@ -36,7 +35,8 @@ public static class CliApp
                     break;
                 case "capture":
                     {
-                        var source = LoadSource(parsed.AssemblyPath!, parsed.SourceType);
+                        using var loaded = LoadSource(parsed.AssemblyPath!, parsed.SourceType);
+                        var source = loaded.Source;
                         await using var context = source.CreateContext(parsed.Passthrough);
                         var result = await SeedSnapshot.CaptureAsync(context, source.CreatePlan(), parsed.SnapshotPath!, cancellationToken).ConfigureAwait(false);
                         await output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"Captured {result.RowCount} rows to {parsed.SnapshotPath}")).ConfigureAwait(false);
@@ -46,8 +46,8 @@ public static class CliApp
 
                 default:
                     {
-                        var source = LoadSource(parsed.AssemblyPath!, parsed.SourceType);
-                        await using var context = source.CreateContext(parsed.Passthrough);
+                        using var loaded = LoadSource(parsed.AssemblyPath!, parsed.SourceType);
+                        await using var context = loaded.Source.CreateContext(parsed.Passthrough);
                         var options = new ApplyOptions { KeyStrategy = parsed.KeyStrategy, VerifySchemaHash = parsed.VerifySchema };
                         var result = await SeedSnapshot.ApplyAsync(context, parsed.SnapshotPath!, options, cancellationToken).ConfigureAwait(false);
                         await output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"Applied {result.RowCount} rows ({result.DeferredUpdates} deferred updates)")).ConfigureAwait(false);
@@ -85,7 +85,15 @@ public static class CliApp
         }
     }
 
-    internal static ISeedSnapshotSource LoadSource(string assemblyPath, string? typeName)
+    /// <summary>
+    /// Loads the application assembly into its own collectible context and creates the single matching source.
+    /// The caller disposes the result after the command, which unloads the context.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The assembly is missing, has no matching source, has several and no <paramref name="typeName"/>, or
+    /// references EF Core or EfCoreSeedSnapshot at a version other than the tool's.
+    /// </exception>
+    internal static LoadedSource LoadSource(string assemblyPath, string? typeName)
     {
         var fullPath = Path.GetFullPath(assemblyPath);
         if (!File.Exists(fullPath))
@@ -93,41 +101,52 @@ public static class CliApp
             throw new InvalidOperationException($"Assembly {fullPath} does not exist.");
         }
 
-        var resolver = new AssemblyDependencyResolver(fullPath);
-        AssemblyLoadContext.Default.Resolving += (context, name) =>
-        {
-            var resolved = resolver.ResolveAssemblyToPath(name);
-            return resolved is null ? null : context.LoadFromAssemblyPath(resolved);
-        };
-
-        var assembly = AssemblyLoadContext.Default.Assemblies
-            .FirstOrDefault(a => !a.IsDynamic && string.Equals(a.Location, fullPath, StringComparison.Ordinal))
-            ?? AssemblyLoadContext.Default.LoadFromAssemblyPath(fullPath);
-
-        Type[] types;
+        var context = new SourceLoadContext(fullPath);
         try
         {
-            types = assembly.GetTypes();
-        }
-        catch (ReflectionTypeLoadException ex)
-        {
-            types = ex.Types.Where(t => t is not null).ToArray()!;
-        }
+            var assembly = context.LoadFromAssemblyPath(fullPath);
+            Type[] types;
+            try
+            {
+                types = assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException ex)
+            {
+                types = ex.Types.Where(t => t is not null).ToArray()!;
+            }
 
-        var candidates = types
-            .Where(t => typeof(ISeedSnapshotSource).IsAssignableFrom(t) && t is { IsAbstract: false, IsInterface: false }
-                && t.GetConstructor(Type.EmptyTypes) is not null)
-            .Where(t => typeName is null || t.FullName == typeName || t.Name == typeName)
-            .OrderBy(t => t.FullName, StringComparer.Ordinal)
-            .ToList();
+            var available = types
+                .Where(t => typeof(ISeedSnapshotSource).IsAssignableFrom(t) && t is { IsAbstract: false, IsInterface: false }
+                    && t.GetConstructor(Type.EmptyTypes) is not null)
+                .OrderBy(t => t.FullName, StringComparer.Ordinal)
+                .ToList();
 
-        return candidates.Count switch
+            var candidates = typeName is null
+                ? available
+                : available.Where(t => t.FullName == typeName || t.Name == typeName).ToList();
+
+            var source = candidates.Count switch
+            {
+                1 => (ISeedSnapshotSource)Activator.CreateInstance(candidates[0])!,
+                0 when typeName is null => throw new InvalidOperationException(
+                    $"No public ISeedSnapshotSource implementation with a parameterless constructor found in {assembly.GetName().Name}."),
+                0 => throw new InvalidOperationException(
+                    $"No ISeedSnapshotSource named {typeName} found in {assembly.GetName().Name}. " + DescribeAvailable(available)),
+                _ => throw new InvalidOperationException(
+                    "Several ISeedSnapshotSource implementations found; choose one with --source: " + string.Join(", ", candidates.Select(c => c.FullName))),
+            };
+
+            return new LoadedSource(source, context);
+        }
+        catch
         {
-            1 => (ISeedSnapshotSource)Activator.CreateInstance(candidates[0])!,
-            0 => throw new InvalidOperationException(
-                $"No public ISeedSnapshotSource implementation{(typeName is null ? string.Empty : " named " + typeName)} with a parameterless constructor found in {assembly.GetName().Name}."),
-            _ => throw new InvalidOperationException(
-                "Several ISeedSnapshotSource implementations found; choose one with --source: " + string.Join(", ", candidates.Select(c => c.FullName))),
-        };
+            context.Unload();
+            throw;
+        }
     }
+
+    private static string DescribeAvailable(List<Type> available) =>
+        available.Count == 0
+            ? "Available sources: none."
+            : "Available sources: " + string.Join(", ", available.Select(t => t.FullName));
 }
