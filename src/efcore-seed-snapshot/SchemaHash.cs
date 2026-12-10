@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace EfCoreSeedSnapshot;
@@ -51,9 +52,36 @@ public static class SchemaHash
         return Convert.ToHexStringLower(hash);
     }
 
-    private static string TypeName(Type type)
+    /// <summary>
+    /// Formats a CLR type without assembly identity, so the fingerprint survives framework and
+    /// user-assembly version bumps. Top-level <c>Nullable&lt;T&gt;</c> is unwrapped; nested
+    /// nullable type arguments are kept as <c>System.Nullable&lt;T&gt;</c>. Hashes of models with
+    /// generic-typed properties (for example <c>List&lt;string&gt;</c>) change once with this fix.
+    /// </summary>
+    internal static string TypeName(Type type)
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;
-        return underlying.FullName ?? underlying.Name;
+        return FormatType(underlying);
     }
+
+    private static string FormatType(Type type)
+    {
+        if (type.IsArray)
+        {
+            var commas = new string(',', type.GetArrayRank() - 1);
+            return FormatType(type.GetElementType()!) + "[" + commas + "]";
+        }
+
+        if (type.IsGenericType)
+        {
+            var definition = type.GetGenericTypeDefinition();
+            var name = ArityMarker.Replace(definition.FullName ?? definition.Name, string.Empty);
+            var arguments = type.GetGenericArguments().Select(FormatType);
+            return name + "<" + string.Join(',', arguments) + ">";
+        }
+
+        return type.FullName ?? type.Name;
+    }
+
+    private static readonly Regex ArityMarker = new("`[0-9]+", RegexOptions.CultureInvariant);
 }
