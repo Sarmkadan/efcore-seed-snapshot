@@ -20,19 +20,42 @@ public static class SnapshotWriter
     public static async Task WriteAsync(string path, SeedSnapshotDocument document, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        var temp = path + ".tmp";
-        await using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        var temp = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
         {
-            await WriteAsync(stream, document, cancellationToken).ConfigureAwait(false);
-        }
+            await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
+            {
+                await WriteAsync(stream, document, cancellationToken).ConfigureAwait(false);
+            }
 
-        File.Move(temp, path, overwrite: true);
+            File.Move(temp, fullPath, overwrite: true);
+        }
+        catch
+        {
+            TryDeleteTempFile(temp);
+            throw;
+        }
+    }
+
+    private static void TryDeleteTempFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>Writes a snapshot to a stream. The stream is left open.</summary>
