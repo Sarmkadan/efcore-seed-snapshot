@@ -15,31 +15,47 @@ internal static class SnapshotCapture
         var model = context.Model;
         plan.Validate(model);
         var insertPlan = InsertOrderPlanner.Build(model);
-        var roots = await plan.LoadRootsAsync(context, cancellationToken).ConfigureAwait(false);
-        var walker = new RelationshipWalker(context, plan.MaxDepth);
-        var entries = await walker.WalkAsync(roots, cancellationToken).ConfigureAwait(false);
-
-        var rows = entries
-            .Select(entry => (Entry: entry, Row: BuildRow(entry, plan)))
-            .OrderBy(x => insertPlan.IndexOf(x.Entry.Metadata))
-            .ThenBy(x => x.Row, new RowKeyComparer(model))
-            .Select(x => x.Row)
-            .ToList();
-
-        var types = new SortedDictionary<string, int>(StringComparer.Ordinal);
-        foreach (var row in rows)
+        // Shadow properties are only populated on tracked entities, so force tracking for the capture.
+        var previousTracking = context.ChangeTracker.QueryTrackingBehavior;
+        context.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.TrackAll;
+        try
         {
-            types[row.EntityType] = types.GetValueOrDefault(row.EntityType) + 1;
-        }
+            var roots = await plan.LoadRootsAsync(context, cancellationToken).ConfigureAwait(false);
+            if (roots.Any(root => context.Entry(root).State == EntityState.Detached))
+            {
+                throw new InvalidOperationException(
+                    $"Root query for {plan.RootType.Name} returned untracked entities; remove AsNoTracking() from the root filter - capture needs tracked entities to read shadow properties.");
+            }
 
-        var header = new SnapshotHeader(
-            SnapshotHeader.CurrentVersion,
-            SchemaHash.Compute(model),
-            model.FindEntityType(plan.RootType)!.Name,
-            plan.Seed,
-            rows.Count,
-            types);
-        return new SeedSnapshotDocument(header, rows);
+            var walker = new RelationshipWalker(context, plan.MaxDepth);
+            var entries = await walker.WalkAsync(roots, cancellationToken).ConfigureAwait(false);
+
+            var rows = entries
+                .Select(entry => (Entry: entry, Row: BuildRow(entry, plan)))
+                .OrderBy(x => insertPlan.IndexOf(x.Entry.Metadata))
+                .ThenBy(x => x.Row, new RowKeyComparer(model))
+                .Select(x => x.Row)
+                .ToList();
+
+            var types = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                types[row.EntityType] = types.GetValueOrDefault(row.EntityType) + 1;
+            }
+
+            var header = new SnapshotHeader(
+                SnapshotHeader.CurrentVersion,
+                SchemaHash.Compute(model),
+                model.FindEntityType(plan.RootType)!.Name,
+                plan.Seed,
+                rows.Count,
+                types);
+            return new SeedSnapshotDocument(header, rows);
+        }
+        finally
+        {
+            context.ChangeTracker.QueryTrackingBehavior = previousTracking;
+        }
     }
 
     private static SnapshotRow BuildRow(EntityEntry entry, SubsetPlan plan)
