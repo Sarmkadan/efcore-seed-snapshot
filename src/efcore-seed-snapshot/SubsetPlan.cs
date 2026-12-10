@@ -63,7 +63,8 @@ public sealed class SubsetPlan
         where T : class => Create().Root(filter).Build();
 
     /// <summary>
-    /// Finds the rule bound to a property of the given CLR type, searching base types as well.
+    /// Finds the rule bound to a property of the given CLR type. Base classes are searched from the most derived
+    /// outwards; if none matches, a rule bound to an implemented interface applies, and the last registered one wins.
     /// </summary>
     public IAnonymizationRule? FindRule(Type clrType, string propertyName)
     {
@@ -76,6 +77,17 @@ public sealed class SubsetPlan
                 {
                     return binding.Rule;
                 }
+            }
+        }
+
+        for (var i = Rules.Count - 1; i >= 0; i--)
+        {
+            var binding = Rules[i];
+            if (binding.EntityClrType.IsInterface
+                && binding.PropertyName == propertyName
+                && binding.EntityClrType.IsAssignableFrom(clrType))
+            {
+                return binding.Rule;
             }
         }
 
@@ -154,6 +166,7 @@ public sealed class SubsetPlanBuilder
     /// <summary>
     /// Binds an anonymization rule to a scalar property, e.g. <c>Anonymize&lt;Customer&gt;(c =&gt; c.Email, Rules.FakeEmail)</c>.
     /// Works for owned types as well (<c>Anonymize&lt;Address&gt;(a =&gt; a.Street, Rules.FakeStreet)</c>).
+    /// T may be an entity, a base class of entities or an interface implemented by entities.
     /// </summary>
     public SubsetPlanBuilder Anonymize<T>(Expression<Func<T, object?>> property, IAnonymizationRule rule)
     {
