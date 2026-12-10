@@ -153,8 +153,7 @@ internal sealed class SnapshotApplier
 
     private object CreateInstance(IEntityType entityType, SnapshotRow row, bool isRoot, List<PendingUpdate> pending, out ShadowValues shadows)
     {
-        var entity = Activator.CreateInstance(entityType.ClrType, nonPublic: true)
-            ?? throw new InvalidOperationException($"Cannot create an instance of {entityType.ClrType.Name}.");
+        var entity = Instantiate(entityType);
         shadows = new ShadowValues();
         var remapKey = _remapped.Contains(entityType.GetRootType()) && isRoot;
 
@@ -200,6 +199,39 @@ internal sealed class SnapshotApplier
         }
 
         return entity;
+    }
+
+    /// <summary>
+    /// Creates an empty instance for a row. Types without a parameterless constructor are created without running any
+    /// constructor, so the members are filled afterwards from the row, as they are for types with one.
+    /// </summary>
+    private static object Instantiate(IEntityType entityType)
+    {
+        var clrType = entityType.ClrType;
+        if (clrType.IsAbstract || clrType.IsInterface)
+        {
+            throw new InvalidOperationException($"Snapshot row has entity type {entityType.DisplayName()}, which is abstract and cannot be instantiated.");
+        }
+
+        var hasParameterlessConstructor = clrType.GetConstructor(
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+            binder: null,
+            Type.EmptyTypes,
+            modifiers: null) is not null;
+        if (!hasParameterlessConstructor)
+        {
+            return System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(clrType);
+        }
+
+        try
+        {
+            return Activator.CreateInstance(clrType, nonPublic: true)
+                ?? throw new InvalidOperationException($"Cannot create an instance of {clrType.Name}.");
+        }
+        catch (System.Reflection.TargetInvocationException ex)
+        {
+            throw new InvalidOperationException($"The constructor of {entityType.DisplayName()} threw an exception while the snapshot was applied.", ex.InnerException ?? ex);
+        }
     }
 
     private object? Resolve(IEntityType entityType, IProperty property, SnapshotRow row, JsonElement element, object entity, bool isRoot, List<PendingUpdate> pending)
