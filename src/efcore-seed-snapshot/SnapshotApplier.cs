@@ -1,0 +1,339 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata;
+
+namespace EfCoreSeedSnapshot;
+
+/// <summary>
+/// Inserts snapshot rows into a context: type by type in topological order, remapping generated keys
+/// when requested, and closing foreign key cycles with a second update phase.
+/// </summary>
+internal sealed class SnapshotApplier
+{
+    private readonly DbContext _context;
+    private readonly ApplyOptions _options;
+    private readonly InsertOrderPlan _plan;
+    private readonly Dictionary<string, Dictionary<string, object>> _keyMap = new(StringComparer.Ordinal);
+    private readonly HashSet<IEntityType> _remapped = [];
+
+    public SnapshotApplier(DbContext context, ApplyOptions options)
+    {
+        _context = context;
+        _options = options;
+        _plan = InsertOrderPlanner.Build(context.Model);
+    }
+
+    public async Task<ApplyResult> ApplyAsync(SeedSnapshotDocument document, CancellationToken cancellationToken)
+    {
+        var model = _context.Model;
+        if (_options.VerifySchemaHash)
+        {
+            var actual = SchemaHash.Compute(model);
+            if (!string.Equals(actual, document.Header.SchemaHash, StringComparison.Ordinal))
+            {
+                throw new SchemaMismatchException(document.Header.SchemaHash, actual);
+            }
+        }
+
+        var groups = document.Rows
+            .GroupBy(r => model.FindEntityType(r.EntityType)
+                ?? throw new InvalidOperationException($"Snapshot entity type {r.EntityType} does not exist in the target model."))
+            .OrderBy(g => _plan.IndexOf(g.Key))
+            .ToList();
+
+        foreach (var group in groups)
+        {
+            if (_options.KeyStrategy == KeyStrategy.Remap && IsRemappable(group.Key))
+            {
+                _remapped.Add(group.Key.GetRootType());
+            }
+        }
+
+        _context.ChangeTracker.Clear();
+        var autoDetect = _context.ChangeTracker.AutoDetectChangesEnabled;
+        _context.ChangeTracker.AutoDetectChangesEnabled = true;
+        var pending = new List<PendingUpdate>();
+        var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var total = 0;
+        try
+        {
+            foreach (var group in groups)
+            {
+                var inserted = new List<(object Entity, SnapshotRow Row)>();
+                foreach (var row in group)
+                {
+                    var entity = Materialize(group.Key, row, pending);
+                    inserted.Add((entity, row));
+                }
+
+                await SaveTypeAsync(group.Key, cancellationToken).ConfigureAwait(false);
+                RecordKeys(group.Key, inserted);
+                counts[group.Key.Name] = inserted.Count;
+                total += inserted.Count;
+            }
+
+            foreach (var update in pending)
+            {
+                var entry = _context.Entry(update.Entity);
+                for (var i = 0; i < update.ForeignKey.Properties.Count; i++)
+                {
+                    var property = update.ForeignKey.Properties[i];
+                    entry.Property(property.Name).CurrentValue = ResolveForeignKeyValue(update.ForeignKey, property, update.Values[i]);
+                }
+            }
+
+            if (pending.Count > 0)
+            {
+                await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _context.ChangeTracker.Clear();
+            _context.ChangeTracker.AutoDetectChangesEnabled = autoDetect;
+        }
+
+        return new ApplyResult(total, pending.Select(p => p.Entity).Distinct().Count(), counts);
+    }
+
+    private static bool IsRemappable(IEntityType entityType)
+    {
+        var key = entityType.FindPrimaryKey();
+        if (key is null || key.Properties.Count != 1)
+        {
+            return false;
+        }
+
+        var property = key.Properties[0];
+        var type = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        return property.ValueGenerated.HasFlag(ValueGenerated.OnAdd)
+            && (type == typeof(int) || type == typeof(long) || type == typeof(short));
+    }
+
+    private object Materialize(IEntityType entityType, SnapshotRow row, List<PendingUpdate> pending)
+    {
+        var entity = CreateInstance(entityType, row, isRoot: true, pending, out var shadows);
+        var entry = _context.Add(entity);
+        ApplyShadows(entry, shadows);
+        return entity;
+    }
+
+    private object CreateInstance(IEntityType entityType, SnapshotRow row, bool isRoot, List<PendingUpdate> pending, out ShadowValues shadows)
+    {
+        var entity = Activator.CreateInstance(entityType.ClrType, nonPublic: true)
+            ?? throw new InvalidOperationException($"Cannot create an instance of {entityType.ClrType.Name}.");
+        shadows = new ShadowValues();
+        var remapKey = _remapped.Contains(entityType.GetRootType()) && isRoot;
+
+        foreach (var property in entityType.GetProperties())
+        {
+            if (ModelGraph.IsOwnershipProperty(entityType, property))
+            {
+                continue;
+            }
+
+            if (remapKey && property.IsPrimaryKey())
+            {
+                continue;
+            }
+
+            if (!row.Values.TryGetValue(property.Name, out var element))
+            {
+                continue;
+            }
+
+            var value = Resolve(entityType, property, row, element, entity, isRoot, pending);
+            if (property.IsShadowProperty())
+            {
+                shadows.Values[property.Name] = value;
+            }
+            else
+            {
+                SetMember(property, entity, value);
+            }
+        }
+
+        foreach (var navigation in ModelGraph.OwnedReferences(entityType))
+        {
+            if (!row.Owned.TryGetValue(navigation.Name, out var ownedRow) || ownedRow is null)
+            {
+                continue;
+            }
+
+            var ownedType = navigation.TargetEntityType;
+            var owned = CreateInstance(ownedType, ownedRow, isRoot: false, pending, out var ownedShadows);
+            SetMember(navigation, entity, owned);
+            shadows.Owned[navigation.Name] = ownedShadows;
+        }
+
+        return entity;
+    }
+
+    private object? Resolve(IEntityType entityType, IProperty property, SnapshotRow row, JsonElement element, object entity, bool isRoot, List<PendingUpdate> pending)
+    {
+        var value = element.Deserialize(property.ClrType);
+        foreach (var fk in property.GetContainingForeignKeys())
+        {
+            if (fk.IsOwnership || !fk.DeclaringEntityType.IsAssignableFrom(entityType))
+            {
+                continue;
+            }
+
+            if (_plan.DeferredForeignKeys.Contains(fk))
+            {
+                if (isRoot && value is not null)
+                {
+                    var raw = fk.Properties.Select(p => row.Values.TryGetValue(p.Name, out var v) ? (object?)v : null).ToArray();
+                    if (!pending.Any(p => ReferenceEquals(p.Entity, entity) && p.ForeignKey == fk))
+                    {
+                        pending.Add(new PendingUpdate(entity, fk, raw));
+                    }
+                }
+
+                return null;
+            }
+
+            return ResolveForeignKeyValue(fk, property, element);
+        }
+
+        return value;
+    }
+
+    private object? ResolveForeignKeyValue(IForeignKey fk, IProperty property, object? raw)
+    {
+        var element = raw is JsonElement e ? e : JsonSerializer.SerializeToElement(raw, property.ClrType);
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        var principalRoot = fk.PrincipalEntityType.GetRootType();
+        if (!fk.PrincipalKey.IsPrimaryKey() || !_remapped.Contains(principalRoot))
+        {
+            return element.Deserialize(property.ClrType);
+        }
+
+        if (_keyMap.TryGetValue(principalRoot.Name, out var map) && map.TryGetValue(element.GetRawText(), out var mapped))
+        {
+            return Convert.ChangeType(mapped, Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        throw new InvalidOperationException(
+            $"Snapshot references {principalRoot.DisplayName()} with key {element.GetRawText()} via {InsertOrderPlanner.Describe(fk)}, but that row is not part of the snapshot.");
+    }
+
+    private void RecordKeys(IEntityType entityType, List<(object Entity, SnapshotRow Row)> inserted)
+    {
+        var root = entityType.GetRootType();
+        if (!_remapped.Contains(root))
+        {
+            return;
+        }
+
+        var keyProperty = entityType.FindPrimaryKey()!.Properties[0];
+        if (!_keyMap.TryGetValue(root.Name, out var map))
+        {
+            map = new Dictionary<string, object>(StringComparer.Ordinal);
+            _keyMap[root.Name] = map;
+        }
+
+        foreach (var (entity, row) in inserted)
+        {
+            var newKey = _context.Entry(entity).Property(keyProperty.Name).CurrentValue!;
+            map[row.Values[keyProperty.Name].GetRawText()] = newKey;
+        }
+    }
+
+    private async Task SaveTypeAsync(IEntityType entityType, CancellationToken cancellationToken)
+    {
+        var identityTable = IdentityInsertTable(entityType);
+        if (identityTable is null)
+        {
+            await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _context.Database.ExecuteSqlRawAsync(string.Concat("SET IDENTITY_INSERT ", identityTable, " ON"), cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await _context.Database.ExecuteSqlRawAsync(string.Concat("SET IDENTITY_INSERT ", identityTable, " OFF"), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await _context.Database.CloseConnectionAsync().ConfigureAwait(false);
+        }
+    }
+
+    private string? IdentityInsertTable(IEntityType entityType)
+    {
+        if (_options.KeyStrategy != KeyStrategy.Preserve
+            || _context.Database.ProviderName?.Contains("SqlServer", StringComparison.Ordinal) != true
+            || !IsRemappable(entityType))
+        {
+            return null;
+        }
+
+        var table = entityType.GetTableName();
+        if (table is null)
+        {
+            return null;
+        }
+
+        var schema = entityType.GetSchema();
+        return schema is null ? Quote(table) : Quote(schema) + "." + Quote(table);
+    }
+
+    private static string Quote(string identifier) => "[" + identifier.Replace("]", "]]", StringComparison.Ordinal) + "]";
+
+    private static void SetMember(IPropertyBase member, object target, object? value)
+    {
+        if (member.PropertyInfo is { } property && property.SetMethod is not null)
+        {
+            property.SetValue(target, value);
+            return;
+        }
+
+        if (member.FieldInfo is { } field)
+        {
+            field.SetValue(target, value);
+            return;
+        }
+
+        throw new InvalidOperationException($"{member.DeclaringType.DisplayName()}.{member.Name} has neither a setter nor a backing field.");
+    }
+
+    private static void ApplyShadows(EntityEntry entry, ShadowValues shadows)
+    {
+        foreach (var pair in shadows.Values)
+        {
+            entry.Property(pair.Key).CurrentValue = pair.Value;
+        }
+
+        foreach (var pair in shadows.Owned)
+        {
+            var target = entry.Reference(pair.Key).TargetEntry;
+            if (target is not null)
+            {
+                ApplyShadows(target, pair.Value);
+            }
+        }
+    }
+
+    private sealed class ShadowValues
+    {
+        public Dictionary<string, object?> Values { get; } = new(StringComparer.Ordinal);
+
+        public Dictionary<string, ShadowValues> Owned { get; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed record PendingUpdate(object Entity, IForeignKey ForeignKey, object?[] Values);
+}

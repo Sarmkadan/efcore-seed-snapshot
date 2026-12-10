@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/efcore-seed-snapshot/">
+    <Project Path="src/efcore-seed-snapshot/EfCoreSeedSnapshot.csproj" />
+  </Folder>
+  <Folder Name="/src/efcore-seed-snapshot.Tool/">
+    <Project Path="src/efcore-seed-snapshot.Tool/EfCoreSeedSnapshot.Tool.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/efcore-seed-snapshot.Tests/">
+    <Project Path="tests/efcore-seed-snapshot.Tests/EfCoreSeedSnapshot.Tests.csproj" />
+  </Folder>
+</Solution>
