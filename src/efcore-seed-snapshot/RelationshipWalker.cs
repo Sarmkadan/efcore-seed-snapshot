@@ -11,6 +11,8 @@ namespace EfCoreSeedSnapshot;
 /// Walks the foreign key graph of an EF Core model starting from root entities. Principals referenced
 /// by a non-null foreign key are always pulled in (otherwise the subset would violate constraints);
 /// dependents (children) are pulled in up to <c>maxDepth</c> levels away from the roots.
+/// Required parents are looked up with global query filters ignored, so a soft-deleted parent is still captured;
+/// dependents are looked up through the filters and stay out of the subset when the application would not see them.
 /// </summary>
 public sealed class RelationshipWalker
 {
@@ -86,7 +88,7 @@ public sealed class RelationshipWalker
                         continue;
                     }
 
-                    var parents = await QueryAsync(fk.PrincipalEntityType, fk.PrincipalKey.Properties, values, cancellationToken).ConfigureAwait(false);
+                    var parents = await QueryAsync(fk.PrincipalEntityType, fk.PrincipalKey.Properties, values, ignoreQueryFilters: true, cancellationToken).ConfigureAwait(false);
                     if (parents.Count == 0)
                     {
                         throw new InvalidOperationException(
@@ -113,7 +115,7 @@ public sealed class RelationshipWalker
                     continue;
                 }
 
-                var children = await QueryAsync(fk.DeclaringEntityType, fk.Properties, keyValues, cancellationToken).ConfigureAwait(false);
+                var children = await QueryAsync(fk.DeclaringEntityType, fk.Properties, keyValues, ignoreQueryFilters: false, cancellationToken).ConfigureAwait(false);
                 foreach (var child in children)
                 {
                     Visit(child, depth + 1);
@@ -159,10 +161,10 @@ public sealed class RelationshipWalker
             .Where(fk => !fk.IsOwnership && fk.PrincipalEntityType.IsAssignableFrom(entityType))
             .OrderBy(fk => InsertOrderPlanner.Describe(fk), StringComparer.Ordinal);
 
-    private Task<List<object>> QueryAsync(IEntityType entityType, IReadOnlyList<IProperty> properties, object?[] values, CancellationToken cancellationToken) =>
-        (Task<List<object>>)QueryMethod.MakeGenericMethod(entityType.ClrType).Invoke(null, [_context, properties, values, cancellationToken])!;
+    private Task<List<object>> QueryAsync(IEntityType entityType, IReadOnlyList<IProperty> properties, object?[] values, bool ignoreQueryFilters, CancellationToken cancellationToken) =>
+        (Task<List<object>>)QueryMethod.MakeGenericMethod(entityType.ClrType).Invoke(null, [_context, properties, values, ignoreQueryFilters, cancellationToken])!;
 
-    private static async Task<List<object>> QueryTypedAsync<T>(DbContext context, IReadOnlyList<IProperty> properties, object?[] values, CancellationToken cancellationToken)
+    private static async Task<List<object>> QueryTypedAsync<T>(DbContext context, IReadOnlyList<IProperty> properties, object?[] values, bool ignoreQueryFilters, CancellationToken cancellationToken)
         where T : class
     {
         var parameter = Expression.Parameter(typeof(T), "e");
@@ -176,7 +178,8 @@ public sealed class RelationshipWalker
         }
 
         var predicate = Expression.Lambda<Func<T, bool>>(body!, parameter);
-        var list = await context.Set<T>().Where(predicate).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var set = ignoreQueryFilters ? context.Set<T>().IgnoreQueryFilters() : context.Set<T>();
+        var list = await set.Where(predicate).ToListAsync(cancellationToken).ConfigureAwait(false);
         return list.Cast<object>().ToList();
     }
 }
