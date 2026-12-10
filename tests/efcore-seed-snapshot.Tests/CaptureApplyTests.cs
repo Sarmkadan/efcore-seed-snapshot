@@ -203,6 +203,26 @@ public sealed class CaptureApplyTests : IDisposable
     }
 
     [Fact]
+    public async Task Apply_Preserve_ThenInsert_NewRowGetsKeyAboveSnapshotMaximum()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
+        var snapshotMax = document.Rows
+            .Where(r => r.EntityType == typeof(Category).FullName)
+            .Max(r => r.Values["Id"].GetInt32());
+
+        await using (var target = _target.CreateContext())
+        {
+            await SeedSnapshot.ApplyAsync(target, document);
+            target.Categories.Add(new Category { Name = "Desserts" });
+            await target.SaveChangesAsync();
+        }
+
+        await using var check = _target.CreateContext();
+        var added = await check.Categories.SingleAsync(c => c.Name == "Desserts");
+        Assert.True(added.Id > snapshotMax);
+    }
+
+    [Fact]
     public async Task Apply_Preserve_IntoPopulatedDatabase_FailsOnKeyConflict()
     {
         await using (var existing = _target.CreateContext())

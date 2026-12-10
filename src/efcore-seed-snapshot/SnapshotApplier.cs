@@ -87,6 +87,11 @@ internal sealed class SnapshotApplier
             {
                 await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            if (_options.KeyStrategy == KeyStrategy.Preserve && _options.ReseedIdentities)
+            {
+                await ReseedIdentitiesAsync(groups.Select(g => g.Key), cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -290,6 +295,39 @@ internal sealed class SnapshotApplier
 
         var schema = entityType.GetSchema();
         return schema is null ? Quote(table) : Quote(schema) + "." + Quote(table);
+    }
+
+    private async Task ReseedIdentitiesAsync(IEnumerable<IEntityType> entityTypes, CancellationToken cancellationToken)
+    {
+        var providerName = _context.Database.ProviderName ?? string.Empty;
+        var isNpgsql = providerName.Contains("Npgsql", StringComparison.Ordinal);
+        var isSqlServer = providerName.Contains("SqlServer", StringComparison.Ordinal);
+        if (!isNpgsql && !isSqlServer)
+        {
+            return;
+        }
+
+        var seen = new HashSet<(string? Schema, string Table, string Column)>();
+        foreach (var entityType in entityTypes)
+        {
+            var table = entityType.GetTableName();
+            if (table is null || !IsRemappable(entityType))
+            {
+                continue;
+            }
+
+            var schema = entityType.GetSchema();
+            var column = entityType.FindPrimaryKey()!.Properties[0].GetColumnName(StoreObjectIdentifier.Table(table, schema));
+            if (column is null || !seen.Add((schema, table, column)))
+            {
+                continue;
+            }
+
+            var statement = isNpgsql
+                ? IdentityReseedSql.Npgsql(table, schema, column)
+                : IdentityReseedSql.SqlServer(table, schema, column);
+            await _context.Database.ExecuteSqlRawAsync(statement.Sql, statement.Arguments, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static string Quote(string identifier) => "[" + identifier.Replace("]", "]]", StringComparison.Ordinal) + "]";

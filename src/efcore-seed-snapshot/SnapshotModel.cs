@@ -76,6 +76,12 @@ public sealed class ApplyOptions
 
     /// <summary>Gets or sets whether to refuse snapshots captured from a different model. Default <c>true</c>.</summary>
     public bool VerifySchemaHash { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether identity sequences are advanced past the largest key of each preserved table after the apply.
+    /// Only PostgreSQL (Npgsql) and SQL Server are affected; other providers ignore it. Default <c>true</c>.
+    /// </summary>
+    public bool ReseedIdentities { get; set; } = true;
 }
 
 /// <summary>Thrown when a snapshot was captured from a model that differs from the target context's model.</summary>
