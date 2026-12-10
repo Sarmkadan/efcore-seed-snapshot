@@ -33,7 +33,7 @@ public static class SnapshotReader
         var headerLine = await NextLineAsync(reader, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidDataException("Snapshot is empty.");
         var header = ParseHeader(headerLine);
-        var rows = new List<SnapshotRow>(header.RowCount);
+        var rows = new List<SnapshotRow>(Math.Min(Math.Max(0, header.RowCount), 4096));
         var lineNumber = 1;
         while (await NextLineAsync(reader, cancellationToken).ConfigureAwait(false) is { } line)
         {
@@ -41,11 +41,15 @@ public static class SnapshotReader
             try
             {
                 using var document = JsonDocument.Parse(line);
-                rows.Add(ParseRow(document.RootElement));
+                rows.Add(ParseRow(document.RootElement, navigation: null));
             }
             catch (JsonException ex)
             {
                 throw new InvalidDataException($"Snapshot line {lineNumber} is not valid JSON: {ex.Message}", ex);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new InvalidDataException($"Snapshot line {lineNumber}: {ex.Message}", ex);
             }
         }
 
@@ -170,25 +174,48 @@ public static class SnapshotReader
         return value.GetString() ?? string.Empty;
     }
 
-    private static SnapshotRow ParseRow(JsonElement element)
+    private static SnapshotRow ParseRow(JsonElement element, string? navigation)
     {
-        var type = Required(element, "type").GetString();
+        var where = navigation is null ? "row" : $"owned '{navigation}'";
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException($"Snapshot {where} must be a JSON object.");
+        }
+
+        var typeElement = Required(element, "type");
+        if (typeElement.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidDataException($"Snapshot {where} field 'type' must be a string.");
+        }
+
+        var type = typeElement.GetString();
         if (string.IsNullOrWhiteSpace(type))
         {
-            throw new InvalidDataException("Snapshot row has an empty type.");
+            throw new InvalidDataException($"Snapshot {where} has an empty type.");
         }
 
         var row = new SnapshotRow(type);
-        foreach (var property in Required(element, "values").EnumerateObject())
+        var values = Required(element, "values");
+        if (values.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException($"Snapshot {where} field 'values' must be an object.");
+        }
+
+        foreach (var property in values.EnumerateObject())
         {
             row.Values[property.Name] = property.Value.Clone();
         }
 
         if (element.TryGetProperty("owned", out var owned))
         {
+            if (owned.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidDataException($"Snapshot {where} field 'owned' must be an object.");
+            }
+
             foreach (var property in owned.EnumerateObject())
             {
-                row.Owned[property.Name] = property.Value.ValueKind == JsonValueKind.Null ? null : ParseRow(property.Value);
+                row.Owned[property.Name] = property.Value.ValueKind == JsonValueKind.Null ? null : ParseRow(property.Value, property.Name);
             }
         }
 
