@@ -87,12 +87,13 @@ public static class SnapshotReader
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object
                 || !root.TryGetProperty("format", out var format)
+                || format.ValueKind != JsonValueKind.String
                 || format.GetString() != SnapshotHeader.FormatName)
             {
                 throw new InvalidDataException("Not an efcore-seed-snapshot file: missing or wrong format marker.");
             }
 
-            var version = Required(root, "version").GetInt32();
+            var version = RequiredInt32(root, "version");
             if (version != SnapshotHeader.CurrentVersion)
             {
                 throw new InvalidDataException($"Unsupported snapshot version {version}; this library reads version {SnapshotHeader.CurrentVersion}.");
@@ -101,18 +102,43 @@ public static class SnapshotReader
             var types = new SortedDictionary<string, int>(StringComparer.Ordinal);
             if (root.TryGetProperty("types", out var typesElement))
             {
+                if (typesElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidDataException("Snapshot header field 'types' must be an object.");
+                }
+
                 foreach (var property in typesElement.EnumerateObject())
                 {
-                    types[property.Name] = property.Value.GetInt32();
+                    if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var count) || count < 0)
+                    {
+                        throw new InvalidDataException($"Snapshot header count for type '{property.Name}' must be a non-negative 32-bit integer.");
+                    }
+
+                    types[property.Name] = count;
+                }
+            }
+
+            var rowCount = RequiredInt32(root, "rows");
+            if (rowCount < 0)
+            {
+                throw new InvalidDataException("Snapshot header field 'rows' must not be negative.");
+            }
+
+            if (types.Count > 0)
+            {
+                long typeTotal = types.Values.Sum(count => (long)count);
+                if (typeTotal != rowCount)
+                {
+                    throw new InvalidDataException($"Snapshot header 'types' add up to {typeTotal} rows but 'rows' declares {rowCount}; the header was edited or is corrupted.");
                 }
             }
 
             return new SnapshotHeader(
                 version,
-                Required(root, "schemaHash").GetString() ?? string.Empty,
-                Required(root, "root").GetString() ?? string.Empty,
-                Required(root, "seed").GetInt32(),
-                Required(root, "rows").GetInt32(),
+                RequiredString(root, "schemaHash"),
+                RequiredString(root, "root"),
+                RequiredInt32(root, "seed"),
+                rowCount,
                 types);
         }
     }
@@ -121,6 +147,28 @@ public static class SnapshotReader
         element.TryGetProperty(name, out var value)
             ? value
             : throw new InvalidDataException($"Snapshot element is missing required field '{name}'.");
+
+    private static int RequiredInt32(JsonElement element, string name)
+    {
+        var field = Required(element, name);
+        if (field.ValueKind == JsonValueKind.Number && field.TryGetInt32(out var value))
+        {
+            return value;
+        }
+
+        throw new InvalidDataException($"Snapshot header field '{name}' must be a 32-bit integer.");
+    }
+
+    private static string RequiredString(JsonElement element, string name)
+    {
+        var value = Required(element, name);
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidDataException($"Snapshot header field '{name}' must be a string.");
+        }
+
+        return value.GetString() ?? string.Empty;
+    }
 
     private static SnapshotRow ParseRow(JsonElement element)
     {
