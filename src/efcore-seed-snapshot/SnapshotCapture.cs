@@ -74,6 +74,7 @@ internal static class SnapshotCapture
             if (rule is not null)
             {
                 value = rule.Apply(value, new AnonymizationContext(plan.Seed, entityType.DisplayName(), property.Name));
+                EnsureRuleOutputFits(rule, entityType, property, value);
             }
 
             row.Values[property.Name] = JsonSerializer.SerializeToElement(value, property.ClrType);
@@ -86,6 +87,37 @@ internal static class SnapshotCapture
         }
 
         return row;
+    }
+
+    /// <summary>
+    /// Rejects a rule result that the column cannot store, so the error surfaces at capture time
+    /// instead of as a database error when the snapshot is applied. Messages never include the value itself.
+    /// </summary>
+    private static void EnsureRuleOutputFits(IAnonymizationRule rule, IEntityType entityType, IProperty property, object? value)
+    {
+        var location = $"{entityType.DisplayName()}.{property.Name}";
+        if (value is null)
+        {
+            if (!property.IsNullable)
+            {
+                throw new InvalidOperationException($"Anonymization rule '{rule.Name}' produced null for {location} (property is required).");
+            }
+
+            return;
+        }
+
+        var expectedType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        if (!expectedType.IsInstanceOfType(value))
+        {
+            throw new InvalidOperationException(
+                $"Anonymization rule '{rule.Name}' produced a {value.GetType().Name} value for {location} (expected {expectedType.Name}).");
+        }
+
+        if (value is string text && property.GetMaxLength() is { } maxLength && text.Length > maxLength)
+        {
+            throw new InvalidOperationException(
+                $"Anonymization rule '{rule.Name}' produced {text.Length} characters for {location} (maximum length is {maxLength}).");
+        }
     }
 
     /// <summary>
