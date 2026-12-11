@@ -202,6 +202,13 @@ public static class Rules
             }
 
             var upper = Rune.IsUpper(rune);
+            if (!rune.IsBmp)
+            {
+                // Supplementary letters map to supplementary letters (Mathematical Bold A-Z / a-z),
+                // so the UTF-16 length of the value does not change.
+                return new Rune((upper ? 0x1D400 : 0x1D41A) + random.Next(26));
+            }
+
             if (rune.Value is >= 0x0400 and <= 0x052F)
             {
                 // Cyrillic (and Cyrillic Supplement) letters stay Cyrillic: basic А-Я / а-я.
