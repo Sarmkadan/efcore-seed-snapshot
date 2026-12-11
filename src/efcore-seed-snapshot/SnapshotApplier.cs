@@ -185,7 +185,10 @@ internal sealed class SnapshotApplier
             throw new InvalidOperationException($"Snapshot root type {header.RootType} does not exist in the target model.");
         }
 
-        if (document.Rows.Count > 0 && !actualTypes.ContainsKey(header.RootType))
+        // Rows carry their concrete type, so a root that is a base of a table-per-hierarchy type has rows of its derived types only.
+        var rootHasRows = document.Rows.Any(row =>
+            _context.Model.FindEntityType(row.EntityType) is { } rowType && root.IsAssignableFrom(rowType));
+        if (document.Rows.Count > 0 && !rootHasRows)
         {
             throw new InvalidOperationException($"Snapshot root type {header.RootType} has no rows in a snapshot that contains {document.Rows.Count} rows.");
         }
