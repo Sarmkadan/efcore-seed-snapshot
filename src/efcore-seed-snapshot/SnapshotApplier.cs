@@ -159,7 +159,7 @@ internal sealed class SnapshotApplier
 
         foreach (var property in entityType.GetProperties())
         {
-            if (ModelGraph.IsOwnershipProperty(entityType, property))
+            if (ModelGraph.IsOwnershipProperty(entityType, property) || ModelGraph.IsStoreComputed(property))
             {
                 continue;
             }

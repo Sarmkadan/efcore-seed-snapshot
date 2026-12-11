@@ -64,7 +64,7 @@ internal static class SnapshotCapture
         var row = new SnapshotRow(entityType.Name);
         foreach (var property in entityType.GetProperties())
         {
-            if (ModelGraph.IsOwnershipProperty(entityType, property))
+            if (ModelGraph.IsOwnershipProperty(entityType, property) || ModelGraph.IsStoreComputed(property))
             {
                 continue;
             }

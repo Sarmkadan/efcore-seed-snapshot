@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace EfCoreSeedSnapshot;
@@ -180,4 +181,12 @@ internal static class ModelGraph
 
     public static bool IsOwnershipProperty(IEntityType entityType, IProperty property) =>
         entityType.IsOwned() && entityType.FindOwnership()!.Properties.Contains(property);
+
+    /// <summary>
+    /// True for columns the store fills in: SQL computed columns, and non-key properties regenerated on update
+    /// (such as <c>[Timestamp]</c> / <c>IsRowVersion()</c>). Such values are not part of snapshot rows.
+    /// </summary>
+    internal static bool IsStoreComputed(IProperty property) =>
+        property.GetComputedColumnSql() is not null
+        || ((property.ValueGenerated & ValueGenerated.OnUpdate) != 0 && !property.IsKey());
 }
