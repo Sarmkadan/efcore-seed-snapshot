@@ -78,6 +78,12 @@ public sealed class ApplyOptions
     public bool VerifySchemaHash { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets whether the header's row count, per-type counts and root type are checked against the rows and the
+    /// target model before anything is inserted. A mismatch throws <see cref="InvalidOperationException"/>. Default <c>true</c>.
+    /// </summary>
+    public bool VerifyHeader { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets whether identity sequences are advanced past the largest key of each preserved table after the apply.
     /// Only PostgreSQL (Npgsql) and SQL Server are affected; other providers ignore it. Default <c>true</c>.
     /// </summary>

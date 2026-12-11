@@ -309,6 +309,88 @@ public sealed class CaptureApplyTests : IDisposable
         Assert.Equal(result.RowsPerType[typeof(Category).FullName!] + 1, await target.Categories.CountAsync());
     }
 
+    [Fact]
+    public async Task Apply_HeaderCountMismatch_ThrowsBeforeInserting()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
+        var tampered = document with { Header = document.Header with { RowCount = 99 } };
+
+        await using var target = _target.CreateContext();
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SeedSnapshot.ApplyAsync(target, tampered));
+
+        Assert.Equal($"Snapshot header declares 99 rows but the document contains {document.Rows.Count}.", ex.Message);
+        Assert.Equal(0, await target.Categories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Apply_HeaderTypesMismatch_NamesTheType()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
+        var name = typeof(Category).FullName!;
+        var actual = document.Rows.Count(r => r.EntityType == name);
+        var tampered = document with { Header = document.Header with { Types = new Dictionary<string, int> { [name] = actual + 1 } } };
+
+        await using var target = _target.CreateContext();
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SeedSnapshot.ApplyAsync(target, tampered));
+
+        Assert.Equal($"Snapshot header declares {actual + 1} rows of {name} but {actual} were found.", ex.Message);
+        Assert.Equal(0, await target.Categories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Apply_UnknownRootType_Throws()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
+        var tampered = document with { Header = document.Header with { RootType = "Shop.Nope" } };
+
+        await using var target = _target.CreateContext();
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SeedSnapshot.ApplyAsync(target, tampered));
+
+        Assert.Equal("Snapshot root type Shop.Nope does not exist in the target model.", ex.Message);
+        Assert.Equal(0, await target.Categories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Apply_EmptyDocument_Succeeds()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
+        var empty = document with
+        {
+            Header = document.Header with { RowCount = 0, Types = new Dictionary<string, int>() },
+            Rows = [],
+        };
+
+        await using var target = _target.CreateContext();
+        var result = await SeedSnapshot.ApplyAsync(target, empty);
+
+        Assert.Equal(0, result.RowCount);
+        Assert.Equal(0, await target.Categories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Apply_VerifyHeaderDisabled_SkipsChecks()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.For<Category>());
+        var tampered = document with { Header = document.Header with { RowCount = 99, RootType = "Shop.Nope" } };
+
+        await using var target = _target.CreateContext();
+        var result = await SeedSnapshot.ApplyAsync(target, tampered, new ApplyOptions { VerifyHeader = false });
+
+        Assert.Equal(document.Rows.Count, result.RowCount);
+        Assert.Equal(document.Rows.Count(r => r.EntityType == typeof(Category).FullName), await target.Categories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Apply_FreshlyCapturedDocument_PassesVerification()
+    {
+        var document = await CaptureDocumentAsync(SubsetPlan.Create().Root<Order>(q => q.Where(o => o.Id <= 2)).MaxDepth(1).Build());
+
+        await using var target = _target.CreateContext();
+        var result = await SeedSnapshot.ApplyAsync(target, document);
+
+        Assert.Equal(document.Rows.Count, result.RowCount);
+    }
+
     private async Task<SeedSnapshotDocument> CaptureDocumentAsync(SubsetPlan plan)
     {
         await using var context = _source.CreateContext();

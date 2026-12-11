@@ -45,6 +45,11 @@ internal sealed class SnapshotApplier
             }
         }
 
+        if (_options.VerifyHeader)
+        {
+            VerifyHeader(document);
+        }
+
         var groups = document.Rows
             .GroupBy(r => model.FindEntityType(r.EntityType)
                 ?? throw new InvalidOperationException($"Snapshot entity type {r.EntityType} does not exist in the target model."))
@@ -139,6 +144,51 @@ internal sealed class SnapshotApplier
         }
 
         return new ApplyResult(total, pending.Select(p => p.Entity).Distinct().Count(), counts);
+    }
+
+    private void VerifyHeader(SeedSnapshotDocument document)
+    {
+        var header = document.Header;
+        var actualTypes = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in document.Rows)
+        {
+            actualTypes[row.EntityType] = actualTypes.GetValueOrDefault(row.EntityType) + 1;
+        }
+
+        if (header.Types.Count > 0)
+        {
+            var names = header.Types.Keys.Concat(actualTypes.Keys).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+            foreach (var name in names)
+            {
+                var declared = header.Types.GetValueOrDefault(name);
+                var actual = actualTypes.GetValueOrDefault(name);
+                if (declared != actual)
+                {
+                    throw new InvalidOperationException($"Snapshot header declares {declared} rows of {name} but {actual} were found.");
+                }
+            }
+        }
+
+        if (header.RowCount != document.Rows.Count)
+        {
+            throw new InvalidOperationException($"Snapshot header declares {header.RowCount} rows but the document contains {document.Rows.Count}.");
+        }
+
+        if (string.IsNullOrEmpty(header.RootType))
+        {
+            return;
+        }
+
+        var root = _context.Model.FindEntityType(header.RootType);
+        if (root is null || root.IsOwned())
+        {
+            throw new InvalidOperationException($"Snapshot root type {header.RootType} does not exist in the target model.");
+        }
+
+        if (document.Rows.Count > 0 && !actualTypes.ContainsKey(header.RootType))
+        {
+            throw new InvalidOperationException($"Snapshot root type {header.RootType} has no rows in a snapshot that contains {document.Rows.Count} rows.");
+        }
     }
 
     private async Task<IDbContextTransaction?> BeginOwnTransactionAsync(CancellationToken cancellationToken)
