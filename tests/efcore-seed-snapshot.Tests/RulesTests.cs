@@ -61,6 +61,53 @@ public class RulesTests
     }
 
     [Fact]
+    public void KeepFormat_ScramblesNonAsciiDigits()
+    {
+        const string input = "١٢٣-１２";
+        var result = (string)Rules.KeepFormat.Apply(input, Context)!;
+
+        Assert.Equal(input.Length, result.Length);
+        Assert.Equal('-', result[3]);
+        for (var i = 0; i < input.Length; i++)
+        {
+            if (i == 3)
+            {
+                continue;
+            }
+
+            Assert.True(char.IsDigit(result[i]));
+            Assert.NotEqual(input[i], result[i]);
+        }
+    }
+
+    [Fact]
+    public void KeepFormat_NonAsciiLetters_KeepCaseAndStayValidUtf16()
+    {
+        const string input = "Иван Müller";
+        var result = (string)Rules.KeepFormat.Apply(input, Context)!;
+
+        Assert.False(string.IsNullOrEmpty(result));
+        Assert.DoesNotContain(result, char.IsSurrogate);
+        Assert.Equal(input.EnumerateRunes().Count(), result.EnumerateRunes().Count());
+        for (var i = 0; i < input.Length; i++)
+        {
+            if (char.IsUpper(input[i]))
+            {
+                Assert.True(char.IsUpper(result[i]), $"position {i}");
+            }
+        }
+    }
+
+    [Fact]
+    public void KeepFormat_AsciiOutputUnchangedFromV01()
+    {
+        var phone = new AnonymizationContext(1, "Customer", "Phone");
+        var result = (string)Rules.KeepFormat.Apply("DE89 3704 0044 0532 0130 00", phone)!;
+
+        Assert.Equal("UA85 3676 1155 9734 3770 12", result);
+    }
+
+    [Fact]
     public void Null_RejectsRequiredProperties()
     {
         Rules.Null.Validate(typeof(string), isNullable: true, "Customer.Phone");

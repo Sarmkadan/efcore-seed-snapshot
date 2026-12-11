@@ -164,29 +164,51 @@ public static class Rules
             }
 
             var random = context.CreateRandom(Name, text);
-            var chars = text.ToCharArray();
-            for (var i = 0; i < chars.Length; i++)
+            var result = new StringBuilder(text.Length);
+            Span<char> buffer = stackalloc char[2];
+            foreach (var rune in text.EnumerateRunes())
             {
-                var c = chars[i];
-                if (char.IsAsciiDigit(c))
-                {
-                    chars[i] = (char)('0' + random.Next(10));
-                }
-                else if (char.IsAsciiLetterUpper(c))
-                {
-                    chars[i] = (char)('A' + random.Next(26));
-                }
-                else if (char.IsAsciiLetterLower(c))
-                {
-                    chars[i] = (char)('a' + random.Next(26));
-                }
-                else if (char.IsLetter(c))
-                {
-                    chars[i] = char.IsUpper(c) ? (char)('A' + random.Next(26)) : (char)('a' + random.Next(26));
-                }
+                var scrambled = Scramble(rune, random);
+                result.Append(buffer[..scrambled.EncodeToUtf16(buffer)]);
             }
 
-            return new string(chars);
+            return result.ToString();
+        }
+
+        private static Rune Scramble(Rune rune, DeterministicRandom random)
+        {
+            if (Rune.IsDigit(rune))
+            {
+                if (rune.IsAscii)
+                {
+                    return new Rune('0' + random.Next(10));
+                }
+
+                // Unicode decimal digits occur in contiguous runs of ten starting at the script's zero.
+                // Pick a different digit so a non-ASCII digit never survives unchanged.
+                var value = (int)Rune.GetNumericValue(rune);
+                var digit = random.Next(9);
+                if (digit >= value)
+                {
+                    digit++;
+                }
+
+                return new Rune(rune.Value - value + digit);
+            }
+
+            if (!Rune.IsLetter(rune))
+            {
+                return rune;
+            }
+
+            var upper = Rune.IsUpper(rune);
+            if (rune.Value is >= 0x0400 and <= 0x052F)
+            {
+                // Cyrillic (and Cyrillic Supplement) letters stay Cyrillic: basic А-Я / а-я.
+                return new Rune((upper ? 0x0410 : 0x0430) + random.Next(32));
+            }
+
+            return new Rune((upper ? 'A' : 'a') + random.Next(26));
         }
     }
 }
