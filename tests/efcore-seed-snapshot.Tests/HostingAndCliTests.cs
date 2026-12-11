@@ -271,7 +271,7 @@ public sealed class HostingAndCliTests : IDisposable
 
         Assert.Equal(0, await CliApp.RunAsync(["capture", "--assembly", assembly, "--source", nameof(FileShopSource), "--output", snapshot, "--", sourceDb], output, error));
         Assert.Equal(0, await CliApp.RunAsync(["inspect", snapshot], output, error));
-        Assert.Equal(0, await CliApp.RunAsync(["apply", "--assembly", assembly, "--input", snapshot, "--", targetDb], output, error));
+        Assert.Equal(0, await CliApp.RunAsync(["apply", "--assembly", assembly, "--source", nameof(FileShopSource), "--input", snapshot, "--", targetDb], output, error));
 
         var text = output.ToString();
         Assert.Contains("Captured", text, StringComparison.Ordinal);

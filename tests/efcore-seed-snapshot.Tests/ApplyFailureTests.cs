@@ -101,9 +101,9 @@ public sealed class ApplyFailureTests : IDisposable
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, await CliApp.RunAsync(["capture", "--assembly", assembly, "--source", nameof(FileShopSource), "--output", snapshot, "--", sourceDb], output, error));
-        Assert.Equal(0, await CliApp.RunAsync(["apply", "--assembly", assembly, "--input", snapshot, "--", targetDb], output, error));
+        Assert.Equal(0, await CliApp.RunAsync(["apply", "--assembly", assembly, "--source", nameof(FileShopSource), "--input", snapshot, "--", targetDb], output, error));
 
-        var code = await CliApp.RunAsync(["apply", "--assembly", assembly, "--input", snapshot, "--", targetDb], output, error);
+        var code = await CliApp.RunAsync(["apply", "--assembly", assembly, "--source", nameof(FileShopSource), "--input", snapshot, "--", targetDb], output, error);
 
         Assert.Equal(1, code);
         var line = error.ToString().TrimEnd();
