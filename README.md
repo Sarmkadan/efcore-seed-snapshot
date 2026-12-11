@@ -141,7 +141,10 @@ Applying a snapshot to a different model fails with `SchemaMismatchException` un
 - Owned collections, many-to-many skip navigations without a CLR join type, keyless entities and
   table-sharing beyond owned types are not captured
 - Value conversion between providers is limited to what `System.Text.Json` round-trips for the
-  common scalars
+  common scalars; `ScalarTypeMatrixTests` verifies SQLite round-trips of `bool`, `byte`, `short`, `long`,
+  `float`, `double`, `decimal`, `char`, `string`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`,
+  `TimeSpan`, `Guid`, `byte[]`, enums and nullable `int`, `DateTime`, `Guid`, enum, `byte[]` and `string`,
+  and `Guid`, `long` and `string` primary keys, while `NaN` and infinities are not captured (skipped test).
 - No temporal tables, no incremental or delta snapshots, no raw SQL sources without an EF model
 - Key remapping covers single-column integer keys generated on add
 
