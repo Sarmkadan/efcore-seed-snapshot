@@ -9,8 +9,16 @@ namespace EfCoreSeedSnapshot;
 
 /// <summary>
 /// Walks the foreign key graph of an EF Core model starting from root entities. Principals referenced
-/// by a non-null foreign key are always pulled in (otherwise the subset would violate constraints);
-/// dependents (children) are pulled in up to <c>maxDepth</c> levels away from the roots.
+/// by a non-null foreign key are always pulled in (otherwise the subset would violate constraints), and so are
+/// the principals of every loaded entity, however it was reached.
+/// <c>maxDepth</c> counts only downward hops from a root through child relationships: an entity is expanded
+/// into its children while it is fewer than <c>maxDepth</c> such hops away from a root. Children of children
+/// keep counting down from their own depth.
+/// A parent reached only by going up is never expanded into its own children, so the other dependents of a
+/// root's customer (sibling orders) stay out of the subset. If such a parent is later reached as a child of
+/// a loaded entity, it is expanded downward once from that depth.
+/// This is a behaviour change: earlier versions counted parent hops toward <c>maxDepth</c>, which pulled in
+/// every sibling dependent of a parent that was reached by walking up.
 /// Required parents are looked up with global query filters ignored, so a soft-deleted parent is still captured;
 /// dependents are looked up through the filters and stay out of the subset when the application would not see them.
 /// </summary>
@@ -40,11 +48,15 @@ public sealed class RelationshipWalker
     public async Task<IReadOnlyList<EntityEntry>> WalkAsync(IEnumerable<object> roots, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(roots);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new Dictionary<string, (bool Ascended, int Depth)>(StringComparer.Ordinal);
+        var parentsExpanded = new HashSet<string>(StringComparer.Ordinal);
         var result = new List<EntityEntry>();
-        var queue = new Queue<(EntityEntry Entry, int Depth)>();
+        var queue = new Queue<(EntityEntry Entry, int Depth, bool Ascended)>();
 
-        void Visit(object entity, int depth)
+        // Depth is the number of downward hops from a root; a parent inherits the depth of the entity that referenced it.
+        // An entity is queued again only when it gains downward expansion, i.e. it was an ascended parent and is now
+        // reached as a child, or it is reached downward at a smaller depth than before.
+        void Visit(object entity, int depth, bool ascended)
         {
             var entry = _context.Entry(entity);
             if (entry.Metadata.IsOwned())
@@ -52,21 +64,61 @@ public sealed class RelationshipWalker
                 return;
             }
 
-            if (visited.Add(Identity(entry)))
+            var identity = Identity(entry);
+            if (visited.TryGetValue(identity, out var known))
+            {
+                if (ascended || (!known.Ascended && depth >= known.Depth))
+                {
+                    return;
+                }
+            }
+            else
             {
                 result.Add(entry);
-                queue.Enqueue((entry, depth));
             }
+
+            visited[identity] = (ascended, depth);
+            queue.Enqueue((entry, depth, ascended));
         }
 
         foreach (var root in roots)
         {
-            Visit(root, 0);
+            Visit(root, 0, ascended: false);
         }
 
         while (queue.Count > 0)
         {
-            var (entry, depth) = queue.Dequeue();
+            var (entry, depth, ascended) = queue.Dequeue();
+            if (parentsExpanded.Add(Identity(entry)))
+            {
+                await VisitParentsAsync(entry, depth);
+            }
+
+            if (ascended || depth >= _maxDepth)
+            {
+                continue;
+            }
+
+            foreach (var fk in ChildForeignKeys(entry.Metadata))
+            {
+                var keyValues = fk.PrincipalKey.Properties.Select(p => entry.Property(p.Name).CurrentValue).ToArray();
+                if (keyValues.Any(v => v is null))
+                {
+                    continue;
+                }
+
+                var children = await QueryAsync(fk.DeclaringEntityType, fk.Properties, keyValues, ignoreQueryFilters: false, cancellationToken).ConfigureAwait(false);
+                foreach (var child in children)
+                {
+                    Visit(child, depth + 1, ascended: false);
+                }
+            }
+        }
+
+        return result;
+
+        async Task VisitParentsAsync(EntityEntry entry, int depth)
+        {
             foreach (var owner in SelfAndOwned(entry))
             {
                 foreach (var fk in owner.Metadata.GetForeignKeys())
@@ -83,7 +135,7 @@ public sealed class RelationshipWalker
                     }
 
                     if (fk.PrincipalKey.IsPrimaryKey()
-                        && visited.Contains(Identity(fk.PrincipalEntityType, values)))
+                        && visited.ContainsKey(Identity(fk.PrincipalEntityType, values)))
                     {
                         continue;
                     }
@@ -97,33 +149,11 @@ public sealed class RelationshipWalker
 
                     foreach (var parent in parents)
                     {
-                        Visit(parent, depth + 1);
+                        Visit(parent, depth, ascended: true);
                     }
                 }
             }
-
-            if (depth >= _maxDepth)
-            {
-                continue;
-            }
-
-            foreach (var fk in ChildForeignKeys(entry.Metadata))
-            {
-                var keyValues = fk.PrincipalKey.Properties.Select(p => entry.Property(p.Name).CurrentValue).ToArray();
-                if (keyValues.Any(v => v is null))
-                {
-                    continue;
-                }
-
-                var children = await QueryAsync(fk.DeclaringEntityType, fk.Properties, keyValues, ignoreQueryFilters: false, cancellationToken).ConfigureAwait(false);
-                foreach (var child in children)
-                {
-                    Visit(child, depth + 1);
-                }
-            }
         }
-
-        return result;
     }
 
     internal static string Identity(EntityEntry entry)
