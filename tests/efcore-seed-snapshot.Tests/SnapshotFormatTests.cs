@@ -87,4 +87,50 @@ public class SnapshotFormatTests
 
         await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotReader.ReadAsync(stream));
     }
+
+    private static string HeaderLine(int rows) =>
+        $"{{\"format\":\"efcore-seed-snapshot\",\"version\":1,\"schemaHash\":\"x\",\"root\":\"r\",\"seed\":1,\"rows\":{rows}}}";
+
+    private const string RowLine = "{\"type\":\"T\",\"values\":{}}";
+
+    [Fact]
+    public async Task Read_HugeDeclaredRowCount_ThrowsInvalidDataNotOutOfMemory()
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(HeaderLine(int.MaxValue) + "\n"));
+
+        var ex = await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotReader.ReadAsync(stream));
+        Assert.Contains("declares 2147483647", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Read_LineLongerThanLimit_Throws()
+    {
+        var text = HeaderLine(1) + "\n" + new string('x', 5000) + "\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(text));
+
+        var ex = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            SnapshotReader.ReadAsync(stream, new SnapshotReadOptions { MaxLineLength = 1024 }));
+        Assert.Contains("line 2 exceeds the maximum length of 1024", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Read_MoreRowsThanDeclared_StopsEarly()
+    {
+        var text = HeaderLine(1) + "\n" + RowLine + "\n" + RowLine + "\n" + RowLine + "\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(text));
+
+        var ex = await Assert.ThrowsAsync<InvalidDataException>(() => SnapshotReader.ReadAsync(stream));
+        Assert.Contains("declares 1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Read_CrLfAndBlankLines_StillParse()
+    {
+        var text = HeaderLine(2) + "\r\n\r\n" + RowLine + "\r\n   \r\n" + RowLine + "\r\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(text));
+
+        var document = await SnapshotReader.ReadAsync(stream);
+
+        Assert.Equal(2, document.Rows.Count);
+    }
 }
