@@ -236,7 +236,7 @@ public sealed class CaptureApplyTests : IDisposable
         var document = await CaptureDocumentAsync(SubsetPlan.Create().Root<Product>(q => q.Where(p => p.Id == 3)).MaxDepth(0).Build());
         await using (var target = _target.CreateContext())
         {
-            await Assert.ThrowsAsync<DbUpdateException>(() => SeedSnapshot.ApplyAsync(target, document));
+            await Assert.ThrowsAsync<SnapshotApplyException>(() => SeedSnapshot.ApplyAsync(target, document));
         }
 
         await using var check = _target.CreateContext();

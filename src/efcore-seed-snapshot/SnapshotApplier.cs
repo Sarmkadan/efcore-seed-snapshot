@@ -70,7 +70,15 @@ internal sealed class SnapshotApplier
                     inserted.Add((entity, row));
                 }
 
-                await SaveTypeAsync(group.Key, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await SaveTypeAsync(group.Key, cancellationToken).ConfigureAwait(false);
+                }
+                catch (DbUpdateException ex)
+                {
+                    throw new SnapshotApplyException(group.Key.Name, "insert", inserted.Count, ex);
+                }
+
                 RecordKeys(group.Key, inserted);
                 counts[group.Key.Name] = inserted.Count;
                 total += inserted.Count;
@@ -88,7 +96,14 @@ internal sealed class SnapshotApplier
 
             if (pending.Count > 0)
             {
-                await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await _context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (DbUpdateException ex)
+                {
+                    throw new SnapshotApplyException(null, "deferred-update", pending.Select(p => p.Entity).Distinct().Count(), ex);
+                }
             }
 
             if (_options.KeyStrategy == KeyStrategy.Preserve && _options.ReseedIdentities)
