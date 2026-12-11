@@ -68,6 +68,89 @@ public sealed class HostingAndCliTests : IDisposable
         Assert.All(await check.Customers.ToListAsync(), c => Assert.EndsWith("@example.com", c.Email, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void AddSeedSnapshot_CalledTwice_KeepsSingleRegistrationWithLastPlan()
+    {
+        var services = new ServiceCollection();
+        services.AddSeedSnapshot<ShopContext>(o => o.Root<Order>().MaxDepth(1));
+        services.AddSeedSnapshot<ShopContext>(o => o.Root<Order>().MaxDepth(3));
+
+        Assert.Single(services, d => d.ServiceType == typeof(SeedSnapshotRegistration<ShopContext>));
+        using var provider = services.BuildServiceProvider();
+        Assert.Equal(3, provider.GetRequiredService<SeedSnapshotRegistration<ShopContext>>().Plan.MaxDepth);
+    }
+
+    [Fact]
+    public async Task Runner_ApplyWithConfigure_CanDisableSchemaVerification()
+    {
+        using var source = new SqliteDatabase();
+        using var strictTarget = new SqliteDatabase();
+        using var lenientTarget = new SqliteDatabase();
+        await using (var seed = source.CreateContext())
+        {
+            ShopData.Seed(seed);
+        }
+
+        var captured = Path.Combine(_directory, "captured.jsonl");
+        var tampered = Path.Combine(_directory, "tampered.jsonl");
+        var captureServices = new ServiceCollection();
+        captureServices.AddScoped(_ => source.CreateContext());
+        captureServices.AddSeedSnapshot<ShopContext>(o => o.Root<Order>());
+        await using (var provider = captureServices.BuildServiceProvider())
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<SeedSnapshotRunner<ShopContext>>().CaptureAsync(captured);
+        }
+
+        var document = await SnapshotReader.ReadAsync(captured);
+        await SnapshotWriter.WriteAsync(tampered, document with { Header = document.Header with { SchemaHash = "not-the-model-hash" } });
+
+        await using (var provider = CreateApplyServices(strictTarget).BuildServiceProvider())
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var runner = scope.ServiceProvider.GetRequiredService<SeedSnapshotRunner<ShopContext>>();
+            await Assert.ThrowsAsync<SchemaMismatchException>(() => runner.ApplyAsync(tampered));
+        }
+
+        await using (var provider = CreateApplyServices(lenientTarget).BuildServiceProvider())
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var runner = scope.ServiceProvider.GetRequiredService<SeedSnapshotRunner<ShopContext>>();
+            var result = await runner.ApplyAsync(tampered, o => o.VerifySchemaHash = false);
+            Assert.Equal(document.Rows.Count, result.RowCount);
+        }
+
+        ServiceCollection CreateApplyServices(SqliteDatabase database)
+        {
+            var applyServices = new ServiceCollection();
+            applyServices.AddScoped(_ => database.CreateContext());
+            applyServices.AddSeedSnapshot<ShopContext>(o => o.Root<Order>());
+            return applyServices;
+        }
+    }
+
+    [Fact]
+    public async Task Runner_CaptureToStream_LeavesStreamOpen()
+    {
+        using var source = new SqliteDatabase();
+        await using (var seed = source.CreateContext())
+        {
+            ShopData.Seed(seed);
+        }
+
+        using var stream = new MemoryStream();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => source.CreateContext());
+        services.AddSeedSnapshot<ShopContext>(o => o.Root<Order>());
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+
+        var result = await scope.ServiceProvider.GetRequiredService<SeedSnapshotRunner<ShopContext>>().CaptureAsync(stream);
+
+        Assert.True(result.RowCount > 0);
+        Assert.True(stream.Length > 0);
+    }
+
     [Theory]
     [InlineData]
     [InlineData("export")]
