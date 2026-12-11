@@ -261,6 +261,54 @@ public sealed class CaptureApplyTests : IDisposable
         Assert.Equal(0, await check.Categories.CountAsync());
     }
 
+    [Fact]
+    public async Task Apply_WithPendingAddedEntity_ThrowsAndKeepsEntityTracked()
+    {
+        var path = await CaptureAsync(SubsetPlan.For<Category>());
+
+        await using var target = _target.CreateContext();
+        var category = new Category { Name = "Desserts" };
+        target.Categories.Add(category);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SeedSnapshot.ApplyAsync(target, path));
+        Assert.Contains("unsaved", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(EntityState.Added, target.Entry(category).State);
+        Assert.Equal(0, await _target.CreateContext().Categories.CountAsync());
+    }
+
+    [Fact]
+    public async Task Apply_WithOnlyUnchangedTrackedEntities_Succeeds()
+    {
+        using (var existing = _target.CreateContext())
+        {
+            ShopData.Seed(existing);
+        }
+
+        var path = await CaptureAsync(SubsetPlan.For<Category>());
+
+        await using var target = _target.CreateContext();
+        var customers = await target.Customers.ToListAsync();
+        Assert.NotEmpty(customers);
+
+        await SeedSnapshot.ApplyAsync(target, path, new ApplyOptions { KeyStrategy = KeyStrategy.Remap });
+
+        Assert.Empty(target.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task Apply_AfterSaveChanges_Succeeds()
+    {
+        var path = await CaptureAsync(SubsetPlan.For<Category>());
+
+        await using var target = _target.CreateContext();
+        target.Categories.Add(new Category { Name = "Desserts" });
+        await target.SaveChangesAsync();
+
+        var result = await SeedSnapshot.ApplyAsync(target, path, new ApplyOptions { KeyStrategy = KeyStrategy.Remap });
+
+        Assert.Equal(result.RowsPerType[typeof(Category).FullName!] + 1, await target.Categories.CountAsync());
+    }
+
     private async Task<SeedSnapshotDocument> CaptureDocumentAsync(SubsetPlan plan)
     {
         await using var context = _source.CreateContext();

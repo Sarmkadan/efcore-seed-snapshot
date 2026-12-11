@@ -35,6 +35,10 @@ public static class SeedSnapshot
     }
 
     /// <summary>Reads the snapshot at <paramref name="path"/> and inserts its rows through <paramref name="context"/>.</summary>
+    /// <remarks>
+    /// Applying clears the context's change tracker. Entities that are tracked but unchanged are detached silently.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The context has Added, Modified or Deleted entities that were not saved. Nothing is applied and they stay tracked.</exception>
     public static async Task<ApplyResult> ApplyAsync(DbContext context, string path, ApplyOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -43,6 +47,10 @@ public static class SeedSnapshot
     }
 
     /// <summary>Inserts the rows of an in-memory snapshot through <paramref name="context"/>.</summary>
+    /// <remarks>
+    /// Applying clears the context's change tracker. Entities that are tracked but unchanged are detached silently.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The context has Added, Modified or Deleted entities that were not saved. Nothing is applied and they stay tracked.</exception>
     public static Task<ApplyResult> ApplyAsync(DbContext context, SeedSnapshotDocument document, ApplyOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);

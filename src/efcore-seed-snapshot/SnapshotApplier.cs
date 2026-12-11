@@ -28,6 +28,13 @@ internal sealed class SnapshotApplier
 
     public async Task<ApplyResult> ApplyAsync(SeedSnapshotDocument document, CancellationToken cancellationToken)
     {
+        if (_context.ChangeTracker.HasChanges())
+        {
+            var pendingCount = _context.ChangeTracker.Entries().Count(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted);
+            throw new InvalidOperationException(
+                $"The context has unsaved changes ({pendingCount} entries Added/Modified/Deleted). Save or discard them before applying a snapshot; applying clears the change tracker.");
+        }
+
         var model = _context.Model;
         if (_options.VerifySchemaHash)
         {
