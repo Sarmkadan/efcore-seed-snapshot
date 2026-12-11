@@ -31,7 +31,7 @@ public static class CliApp
             switch (parsed.Command)
             {
                 case "inspect":
-                    await InspectAsync(parsed.SnapshotPath!, output, cancellationToken).ConfigureAwait(false);
+                    await InspectAsync(parsed.SnapshotPath!, parsed.Verify, output, cancellationToken).ConfigureAwait(false);
                     break;
                 case "capture":
                     {
@@ -65,10 +65,22 @@ public static class CliApp
         }
     }
 
-    private static async Task InspectAsync(string path, TextWriter output, CancellationToken cancellationToken)
+    private static async Task InspectAsync(string path, bool verify, TextWriter output, CancellationToken cancellationToken)
     {
+        if (!verify)
+        {
+            var headerOnly = await SnapshotReader.ReadHeaderAsync(path, cancellationToken).ConfigureAwait(false);
+            await WriteHeaderAsync(output, headerOnly).ConfigureAwait(false);
+            return;
+        }
+
         var document = await SnapshotReader.ReadAsync(path, cancellationToken).ConfigureAwait(false);
-        var header = document.Header;
+        await WriteHeaderAsync(output, document.Header).ConfigureAwait(false);
+        await output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"verified: {document.Rows.Count} rows, structure OK")).ConfigureAwait(false);
+    }
+
+    private static async Task WriteHeaderAsync(TextWriter output, SnapshotHeader header)
+    {
         await output.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"version: {header.Version}")).ConfigureAwait(false);
         await output.WriteLineAsync("schema:  " + header.SchemaHash).ConfigureAwait(false);
         await output.WriteLineAsync("root:    " + header.RootType).ConfigureAwait(false);

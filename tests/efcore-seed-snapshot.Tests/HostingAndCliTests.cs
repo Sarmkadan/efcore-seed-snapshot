@@ -98,6 +98,73 @@ public sealed class HostingAndCliTests : IDisposable
     }
 
     [Fact]
+    public void CliArguments_VerifyRejectedForApply()
+    {
+        Assert.Throws<CliUsageException>(() => CliArguments.Parse(["apply", "-a", "app.dll", "-i", "s.jsonl", "--verify"]));
+    }
+
+    [Fact]
+    public async Task Inspect_TruncatedFile_PrintsHeaderWithoutVerify()
+    {
+        var path = WriteTwoRowSnapshot("truncated-inspect.jsonl", dropLastLine: true);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var code = await CliApp.RunAsync(["inspect", path], output, error);
+
+        Assert.Equal(0, code);
+        Assert.Equal(string.Empty, error.ToString());
+        Assert.Contains("rows:    2", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("verified:", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Inspect_Verify_TruncatedFile_ReturnsFailure()
+    {
+        var path = WriteTwoRowSnapshot("truncated-verify.jsonl", dropLastLine: true);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var code = await CliApp.RunAsync(["inspect", path, "--verify"], output, error);
+
+        Assert.Equal(1, code);
+        Assert.Contains("truncated", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Inspect_Verify_ValidFile_PrintsVerifiedLine()
+    {
+        var path = WriteTwoRowSnapshot("valid-verify.jsonl", dropLastLine: false);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var code = await CliApp.RunAsync(["inspect", path, "--verify"], output, error);
+
+        Assert.Equal(0, code);
+        Assert.Contains("verified: 2 rows, structure OK", output.ToString(), StringComparison.Ordinal);
+    }
+
+    private string WriteTwoRowSnapshot(string fileName, bool dropLastLine)
+    {
+        var header = new SnapshotHeader(SnapshotHeader.CurrentVersion, "abc", "Shop.Customer", 3, 2, new Dictionary<string, int> { ["Shop.Customer"] = 2 });
+        var rows = Enumerable.Range(1, 2).Select(i =>
+        {
+            var row = new SnapshotRow("Shop.Customer");
+            row.Values["Id"] = System.Text.Json.JsonSerializer.SerializeToElement(i);
+            return row;
+        }).ToList();
+        var path = Path.Combine(_directory, fileName);
+        SnapshotWriter.WriteAsync(path, new SeedSnapshotDocument(header, rows)).GetAwaiter().GetResult();
+        if (dropLastLine)
+        {
+            var lines = File.ReadAllLines(path);
+            File.WriteAllText(path, string.Join('\n', lines[..^1]) + "\n");
+        }
+
+        return path;
+    }
+
+    [Fact]
     public async Task Cli_CaptureInspectApply_EndToEndWithFileDatabases()
     {
         var sourceDb = Path.Combine(_directory, "source.db");

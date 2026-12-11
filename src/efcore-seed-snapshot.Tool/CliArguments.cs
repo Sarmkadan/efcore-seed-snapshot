@@ -10,13 +10,14 @@ internal sealed record CliArguments(
     string? SourceType,
     KeyStrategy KeyStrategy,
     bool VerifySchema,
-    IReadOnlyList<string> Passthrough)
+    IReadOnlyList<string> Passthrough,
+    bool Verify)
 {
     public const string Usage = """
         Usage:
           seed-snapshot capture --assembly <app.dll> --output <file.jsonl> [--source <type>] [-- <args>]
           seed-snapshot apply   --assembly <app.dll> --input <file.jsonl> [--source <type>] [--remap-keys] [--no-verify] [-- <args>]
-          seed-snapshot inspect <file.jsonl>
+          seed-snapshot inspect <file.jsonl> [--verify]
 
         The assembly must contain a public class implementing EfCoreSeedSnapshot.ISeedSnapshotSource.
         Arguments after -- are passed to ISeedSnapshotSource.CreateContext.
@@ -40,6 +41,7 @@ internal sealed record CliArguments(
         string? source = null;
         var strategy = KeyStrategy.Preserve;
         var verify = true;
+        var fullCheck = false;
         var passthrough = new List<string>();
         for (var i = 1; i < args.Count; i++)
         {
@@ -68,6 +70,9 @@ internal sealed record CliArguments(
                 case "--no-verify" when command == "apply":
                     verify = false;
                     break;
+                case "--verify" when command == "inspect":
+                    fullCheck = true;
+                    break;
                 default:
                     if (command == "inspect" && path is null && !arg.StartsWith('-'))
                     {
@@ -89,7 +94,7 @@ internal sealed record CliArguments(
             throw new CliUsageException($"'{command}' requires --assembly.");
         }
 
-        return new CliArguments(command, assembly, path, source, strategy, verify, passthrough);
+        return new CliArguments(command, assembly, path, source, strategy, verify, passthrough, fullCheck);
     }
 
     private static string Value(IReadOnlyList<string> args, ref int i, string name)
