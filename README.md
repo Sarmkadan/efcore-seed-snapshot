@@ -109,6 +109,8 @@ dotnet seed-snapshot inspect seed/orders.jsonl
 dotnet seed-snapshot apply --assembly bin/Release/net10.0/Shop.dll --input seed/orders.jsonl --remap-keys -- "Server=..."
 ```
 
+Exit codes: 0 success, 1 failure, 2 usage error, 130 cancelled (Ctrl+C). Failures print a single `error:` line naming the exception type; set `SEED_SNAPSHOT_TRACE=1` to also print the stack trace.
+
 ## How it works
 
 1. The root query runs on a tracking context.
